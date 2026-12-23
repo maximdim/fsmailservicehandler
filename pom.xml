@@ -3,14 +3,14 @@
   <modelVersion>4.0.0</modelVersion>
   <groupId>com.maximdim</groupId>
   <artifactId>fsmailservicehandler</artifactId>
-  <version>0.0.5</version>
+  <version>0.0.6-SNAPSHOT</version>
 
   <properties>
     <java.version>1.8</java.version>
     <!-- keep in step with what mjb1 actually loads: solr-home/gmail2/lib for jsoup and this jar,
-         solr-4.10.2/contrib/dataimporthandler-extras/lib for javax.mail -->
+         Jetty's lib/mail (javax.mail.glassfish-1.4.1) for javax.mail -->
     <solr.version>4.10.2</solr.version>
-    <mail.version>1.5.1</mail.version>
+    <mail.version>1.4.1</mail.version>
     <!-- the version blp2 ships; 1.23.x still runs on Java 8 -->
     <jsoup.version>1.23.2</jsoup.version>
     <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
@@ -69,8 +69,8 @@
     </dependency>
     <!-- provided by Jetty's lib/mail on mjb1, so not shipped with the release -->
     <dependency>
-      <groupId>com.sun.mail</groupId>
-      <artifactId>javax.mail</artifactId>
+      <groupId>javax.mail</groupId>
+      <artifactId>mail</artifactId>
       <version>${mail.version}</version>
       <scope>provided</scope>
     </dependency>

@@ -16,7 +16,6 @@
  */
 package org.apache.solr.handler.dataimport;
 
-import java.io.BufferedInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileFilter;
@@ -28,6 +27,8 @@ import java.nio.charset.CharacterCodingException;
 import java.nio.charset.Charset;
 import java.nio.charset.CodingErrorAction;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.StandardCopyOption;
 import java.text.ParseException;
 import java.text.SimpleDateFormat;
 import java.util.ArrayList;
@@ -56,6 +57,7 @@ import javax.mail.internet.ContentType;
 import javax.mail.internet.InternetAddress;
 import javax.mail.internet.MimeMessage;
 import javax.mail.internet.MimeUtility;
+import javax.mail.util.SharedFileInputStream;
 
 import org.apache.commons.codec.digest.DigestUtils;
 import org.jsoup.Jsoup;
@@ -241,11 +243,7 @@ public class FsMailEntityProcessor extends EntityProcessorBase {
         continue;
       }
       
-      Message message = readMessage(session, file);
-      if (message == null) {
-        continue;
-      }
-      Map<String, Object> row = getDocumentFromMail(message);
+      Map<String, Object> row = readDocument(file);
       if (row == null) {
         continue;
       }
@@ -258,27 +256,44 @@ public class FsMailEntityProcessor extends EntityProcessorBase {
     return null;
   }
 
-  private Message readMessage(Session session, File f) {
-    if (f.getName().toLowerCase().endsWith(".gz")) { // gzipped file
-      try (GZIPInputStream is = new GZIPInputStream(new FileInputStream(f))) { // already buffered
-        return new MimeMessage(session, is);
+  /**
+   * Indexes one mail file, or returns null if it can't be read or its sender is ignored.
+   *
+   * The message is read from disk rather than held in memory. Given any stream that is not a
+   * SharedInputStream, JavaMail copies the whole message into a byte array, attachments included,
+   * although they are never opened: about 90MB allocated for a 16.5MB .mail.gz. On 2026-12-22 two
+   * such messages, sent to the whole company and so stored once per mailbox, filled the old
+   * generation of the JVM blp2 shares and stopped it for 2 seconds.
+   */
+  Map<String, Object> readDocument(File f) {
+    File unzipped = null;
+    try {
+      File source = f;
+      if (f.getName().toLowerCase().endsWith(".gz")) {
+        // Files, not File.createTempFile: this holds someone's mail, and only Files makes it
+        // readable by its owner alone
+        unzipped = Files.createTempFile("fsmail", ".mail").toFile();
+        try (GZIPInputStream is = new GZIPInputStream(new FileInputStream(f))) {
+          Files.copy(is, unzipped.toPath(), StandardCopyOption.REPLACE_EXISTING);
+        }
+        source = unzipped;
       }
-      catch (Exception e) {
-        LOG.error("Error indexing message from "+f.getAbsolutePath()+": "+e.getMessage(), e);
-        return null;
+      // parts are read lazily from the file, so it has to stay open until the row is built
+      try (SharedFileInputStream is = new SharedFileInputStream(source)) {
+        return getDocumentFromMail(new MimeMessage(session, is));
       }
     }
-    else { // regular file
-      try (BufferedInputStream is = new BufferedInputStream(new FileInputStream(f))) {
-        return new MimeMessage(session, is);
-      }
-      catch (Exception e) {
-        LOG.error("Error indexing message from "+f.getAbsolutePath()+": "+e.getMessage(), e);
-        return null;
+    catch (Exception e) {
+      LOG.error("Error indexing message from "+f.getAbsolutePath()+": "+e.getMessage(), e);
+      return null;
+    }
+    finally {
+      if (unzipped != null && !unzipped.delete()) {
+        LOG.warn("Unable to delete temporary file "+unzipped);
       }
     }
   }
-  
+
   private Map<String, Object> getDocumentFromMail(Message mail) {
     Map<String, Object> row = new HashMap<String, Object>();
     try {

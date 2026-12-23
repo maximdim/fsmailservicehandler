@@ -2,14 +2,19 @@ package org.apache.solr.handler.dataimport;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 import static org.junit.Assert.fail;
 
 import java.io.File;
+import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.OutputStream;
+import java.lang.management.ManagementFactory;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Calendar;
@@ -18,6 +23,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Properties;
+import java.util.zip.GZIPOutputStream;
 
 import javax.mail.Message;
 import javax.mail.Session;
@@ -430,15 +436,97 @@ public class FsMailEntityProcessorTest {
     assertEquals(100, FsMailEntityProcessor.readCapped(new java.io.ByteArrayInputStream(data), 4096).length);
   }
 
-  /** Parses a raw message (headers given after a fixed envelope) the way the import reads files. */
-  private static Map<String, Object> index(String mimeHeadersAndBody) throws Exception {
-    String raw = "From: alice@example.com\r\nTo: bob@example.com\r\nSubject: test\r\n"
-        + "Date: Wed, 18 Nov 2026 10:00:00 -0500\r\nMIME-Version: 1.0\r\n" + mimeHeadersAndBody;
-    Session session = Session.getDefaultInstance(new Properties(), null);
-    MimeMessage msg = new MimeMessage(session,
-        new java.io.ByteArrayInputStream(raw.getBytes(StandardCharsets.ISO_8859_1)));
-    Map<String, Object> row = new HashMap<String, Object>();
-    assertTrue(new FsMailEntityProcessor().addPartToDocument(msg, row, true));
+  /** The name of a .mail.gz is all that marks it as compressed, and nothing is left behind. */
+  @Test
+  public void aGzippedMessageIsReadThroughATemporaryFileThatIsRemoved() throws Exception {
+    File f = new File(tmp.getRoot(), "bob_20261118T100000_abcde.mail.gz");
+    writeGzipped(f, raw("Content-Type: text/plain\r\n\r\nzipped body"));
+    List<String> before = temporaryFiles();
+
+    Map<String, Object> row = new FsMailEntityProcessor().readDocument(f);
+
+    assertEquals(Arrays.asList("zipped body"), row.get("content"));
+    assertEquals(before, temporaryFiles());
+  }
+
+  @Test
+  public void aTruncatedGzipIsSkippedAndItsTemporaryFileRemoved() throws Exception {
+    File f = new File(tmp.getRoot(), "bob_20261118T100000_abcde.mail.gz");
+    writeGzipped(f, raw("Content-Type: text/plain\r\n\r\nzipped body"));
+    byte[] whole = Files.readAllBytes(f.toPath());
+    Files.write(f.toPath(), Arrays.copyOf(whole, whole.length / 2));
+    List<String> before = temporaryFiles();
+
+    assertNull(new FsMailEntityProcessor().readDocument(f));
+
+    assertEquals(before, temporaryFiles());
+  }
+
+  /**
+   * An attachment must not pass through the heap: this runs inside the JVM blp2 uses. Covers a
+   * forwarded message too, which JavaMail parses as a message of its own.
+   */
+  @Test
+  public void aBigAttachmentIsNotReadIntoMemory() throws Exception {
+    StringBuilder base64 = new StringBuilder();
+    while (base64.length() < 8 * 1024 * 1024) {
+      base64.append("QUJDREVGR0hJSktMTU5PUFFSU1RVVldYWVphYmNkZWZnaGlqa2xtbm9wcXJzdHV2d3h5ejAxMjM0\r\n");
+    }
+    String withAttachment = "Content-Type: multipart/mixed; boundary=b\r\n\r\n"
+        + "--b\r\nContent-Type: text/plain\r\n\r\nsee attached\r\n"
+        + "--b\r\nContent-Type: application/pdf\r\nContent-Disposition: attachment; filename=big.pdf\r\n"
+        + "Content-Transfer-Encoding: base64\r\n\r\n" + base64
+        + "--b--\r\n";
+    String forwarded = "Content-Type: multipart/mixed; boundary=f\r\n\r\n"
+        + "--f\r\nContent-Type: message/rfc822\r\n\r\nSubject: original\r\n" + withAttachment
+        + "\r\n--f--\r\n";
+    FsMailEntityProcessor p = new FsMailEntityProcessor();
+    index("Content-Type: text/plain\r\n\r\nloads the classes, so that is not measured");
+
+    for (String message : new String[] {withAttachment, forwarded}) {
+      File f = new File(tmp.getRoot(), "bob_20261118T100000_abcde.mail.gz");
+      writeGzipped(f, raw(message));
+      long before = allocatedBytes();
+      Map<String, Object> row = p.readDocument(f);
+      long allocated = allocatedBytes() - before;
+
+      assertEquals(Arrays.asList("big.pdf"), row.get("attachmentNames"));
+      assertEquals(Arrays.asList("see attached"), row.get("content"));
+      assertTrue("allocated " + allocated + " bytes", allocated < 4 * 1024 * 1024);
+    }
+  }
+
+  private static long allocatedBytes() {
+    return ((com.sun.management.ThreadMXBean) ManagementFactory.getThreadMXBean())
+        .getThreadAllocatedBytes(Thread.currentThread().getId());
+  }
+
+  private static List<String> temporaryFiles() {
+    String[] names = new File(System.getProperty("java.io.tmpdir")).list(
+        (dir, name) -> name.startsWith("fsmail") && name.endsWith(".mail"));
+    Arrays.sort(names);
+    return Arrays.asList(names);
+  }
+
+  private static void writeGzipped(File f, byte[] message) throws IOException {
+    try (OutputStream os = new GZIPOutputStream(new FileOutputStream(f))) {
+      os.write(message);
+    }
+  }
+
+  /** A raw message: the given headers and body after a fixed envelope. */
+  private static byte[] raw(String mimeHeadersAndBody) {
+    return ("From: alice@example.com\r\nTo: bob@example.com\r\nSubject: test\r\n"
+        + "Date: Wed, 18 Nov 2026 10:00:00 -0500\r\nMIME-Version: 1.0\r\n" + mimeHeadersAndBody)
+        .getBytes(StandardCharsets.ISO_8859_1);
+  }
+
+  /** Indexes a raw message from a file, the way the import does. */
+  private Map<String, Object> index(String mimeHeadersAndBody) throws Exception {
+    File f = new File(tmp.getRoot(), "bob_20261118T100000_abcde.mail");
+    Files.write(f.toPath(), raw(mimeHeadersAndBody));
+    Map<String, Object> row = new FsMailEntityProcessor().readDocument(f);
+    assertNotNull(row);
     return row;
   }
 
