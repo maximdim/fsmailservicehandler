@@ -647,9 +647,12 @@ public class FsMailEntityProcessor extends EntityProcessorBase {
     }
   }
 
-  private static final String EMAIL_PATTERN = 
-      "^[_A-Za-z0-9-\\+]+(\\.[_A-Za-z0-9-]+)*@"
-      + "[A-Za-z0-9-]+(\\.[A-Za-z0-9]+)*(\\.[A-Za-z]{2,})$";
+  // everything RFC 5322 allows unquoted before the '@', apart from the dot: o'brien, a=b, a/b
+  private static final String LOCAL_CHARS = "[A-Za-z0-9!#$%&'*+/=?^_`{|}~-]+";
+
+  private static final String EMAIL_PATTERN =
+      "^" + LOCAL_CHARS + "(\\." + LOCAL_CHARS + ")*@"
+      + "[A-Za-z0-9-]+(\\.[A-Za-z0-9-]+)*(\\.[A-Za-z]{2,})$";
   
   private static final Pattern emailPattern = Pattern.compile(EMAIL_PATTERN);
   

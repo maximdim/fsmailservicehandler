@@ -496,6 +496,38 @@ public class FsMailEntityProcessorTest {
     }
   }
 
+  /** blp2 finds a contact's mail by these fields, so a valid address must not be dropped. */
+  @Test
+  public void validAddressesAreKeptWhateverTheirPunctuation() throws Exception {
+    for (String address : new String[] {
+        "alice@example.com", "alice@my-shop.com", "alice@mail.my-shop.com", "alice@a-b.c-d.my-shop.co.uk",
+        "o'brien@example.com", "a.b+tag@example.com", "bounce=alice=x.org@example.com", "a/b~c&d@example.com"}) {
+      Map<String, Object> row = indexEnvelope("Someone <" + address + ">", "Bob <bob@example.com>, Other <" + address + ">");
+      assertEquals(address, row.get("from_clean"));
+      assertEquals(Arrays.asList("bob@example.com", address), row.get("allTo_clean"));
+    }
+    assertEquals("alice@mail.my-shop.com",
+        indexEnvelope("Alice <Alice@Mail.My-Shop.com>", "bob@example.com").get("from_clean"));
+  }
+
+  @Test
+  public void anAddressWithoutAProperDomainIsNotKept() throws Exception {
+    for (String address : new String[] {"alice@localhost", "alice@my-host", "alice@example.c-m"}) {
+      Map<String, Object> row = indexEnvelope("Someone <" + address + ">", "Bob <bob@example.com>, Other <" + address + ">");
+      assertNull(address, row.get("from_clean"));
+      assertEquals(Arrays.asList("bob@example.com"), row.get("allTo_clean"));
+    }
+  }
+
+  private Map<String, Object> indexEnvelope(String from, String to) throws Exception {
+    File f = new File(tmp.getRoot(), "bob_20261118T100000_abcde.mail");
+    Files.write(f.toPath(), ("From: " + from + "\r\nTo: " + to + "\r\nSubject: test\r\n"
+        + "Date: Wed, 18 Nov 2026 10:00:00 -0500\r\n\r\nhello\r\n").getBytes(StandardCharsets.ISO_8859_1));
+    Map<String, Object> row = new FsMailEntityProcessor().readDocument(f);
+    assertNotNull(row);
+    return row;
+  }
+
   private static long allocatedBytes() {
     return ((com.sun.management.ThreadMXBean) ManagementFactory.getThreadMXBean())
         .getThreadAllocatedBytes(Thread.currentThread().getId());
