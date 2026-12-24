@@ -519,6 +519,41 @@ public class FsMailEntityProcessorTest {
     }
   }
 
+  @Test
+  public void anAttachmentWithAnUnquotedFileNameIsStillListed() throws Exception {
+    Map<String, Object> row = index("Content-Type: multipart/mixed; boundary=b\r\n\r\n"
+        + "--b\r\nContent-Type: text/plain\r\n\r\nhello\r\n"
+        + "--b\r\nContent-Type: image/png; name=Company Logo\r\n"
+        + "Content-Disposition: attachment; filename=Company Logo\r\n\r\nx\r\n"
+        + "--b\r\nContent-Type: application/pdf; name=Only Here.pdf\r\nContent-Disposition: attachment\r\n\r\nx\r\n"
+        + "--b\r\nContent-Type: application/pdf\r\n"
+        + "Content-Disposition: attachment;\r\n filename=Bad Folded.pdf; size=3\r\n\r\nx\r\n--b--\r\n");
+    assertEquals(Arrays.asList("Company Logo", "Only Here.pdf", "Bad Folded.pdf"), row.get("attachmentNames"));
+    assertTrue(contentOf(row).contains("hello"));
+  }
+
+  @Test
+  public void aBareCsvTypeIsReadAsText() throws Exception {
+    String csv = "Content-Type: csv; name=\"r.csv\"\r\nContent-Disposition: ";
+    Map<String, Object> row = index("Content-Type: multipart/mixed; boundary=b\r\n\r\n"
+        + "--b\r\n" + csv + "inline; filename=\"r.csv\"\r\n\r\ninvoice,total\r\n"
+        + "--b\r\n" + csv + "attachment; filename=\"r.csv\"\r\n\r\nnever,opened\r\n--b--\r\n");
+    assertTrue(contentOf(row).contains("invoice,total"));
+    assertFalse(contentOf(row).contains("never,opened"));
+    assertEquals(Arrays.asList("r.csv"), row.get("attachmentNames"));
+  }
+
+  @Test
+  public void anUnreadableTypeIsNotTakenForText() throws Exception {
+    Map<String, Object> row = index("Content-Type: multipart/mixed; boundary=b\r\n\r\n"
+        + "--b\r\nContent-Type: image/png; name=Company Logo\r\nContent-Disposition: inline; filename=Company Logo\r\n\r\npixels\r\n"
+        + "--b\r\nContent-Type: garbage; x\r\n\r\npixels\r\n"
+        + "--b\r\nContent-Type: text/plain; charset=utf-8; name=My Notes\r\nContent-Transfer-Encoding: base64\r\n\r\nQ2Fmw6k=\r\n--b--\r\n");
+    assertFalse(contentOf(row).contains("pixels"));
+    assertTrue(contentOf(row), contentOf(row).contains("Caf\u00e9"));
+    assertNull(row.get("attachmentNames"));
+  }
+
   private Map<String, Object> indexEnvelope(String from, String to) throws Exception {
     File f = new File(tmp.getRoot(), "bob_20261118T100000_abcde.mail");
     Files.write(f.toPath(), ("From: " + from + "\r\nTo: " + to + "\r\nSubject: test\r\n"

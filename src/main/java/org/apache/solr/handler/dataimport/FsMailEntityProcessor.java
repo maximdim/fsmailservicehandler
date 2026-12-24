@@ -42,6 +42,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Properties;
+import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.zip.GZIPInputStream;
 
@@ -316,8 +317,7 @@ public class FsMailEntityProcessor extends EntityProcessorBase {
       row.put(HASH, DigestUtils.md5Hex(row.get(FROM_CLEAN) + "|" + row.get(TO_CLEAN) +"|"+ row.get(SENT_DATE) + "|" + row.get(SUBJECT)));
     }
 
-    String ct = part.getContentType();
-    ContentType ctype = new ContentType(ct);
+    ContentType ctype = contentType(part);
     if (part.isMimeType("multipart/*")) {
       //LOG.info("MimeType: "+ct + ": " + part.getContent().getClass().getName());
       Multipart mp = (Multipart) part.getContent();
@@ -380,9 +380,9 @@ public class FsMailEntityProcessor extends EntityProcessorBase {
         // listed, and listing it now would add noise to every signed mail in blp2's mail view
         return;
       }
-      String disp = part.getDisposition();
+      String disp = disposition(part);
       if (disp != null && disp.equalsIgnoreCase(Part.ATTACHMENT)) {
-        String fileName = part.getFileName();
+        String fileName = fileName(part);
         if (fileName != null) {
           addToList(row, ATTACHMENT_NAMES, fileName);
         }
@@ -403,6 +403,64 @@ public class FsMailEntityProcessor extends EntityProcessorBase {
       // see addPartQuietly - an unreadable part must not cost us the rest of the message
       LOG.warn("Skipping unreadable message part ["+describePart(part)+"]: "+e.getMessage());
     }
+  }
+
+  // JavaMail refuses a whole header over one bad parameter, such as an unquoted file name with a
+  // space in it. These three fall back to what can still be read of it.
+
+  private static final Pattern MIME_TYPE = Pattern.compile("[\\w.+-]+/[\\w.+-]+");
+
+  private static ContentType contentType(Part part) throws MessagingException {
+    String header = part.getContentType();
+    try {
+      return new ContentType(header);
+    }
+    catch (javax.mail.internet.ParseException e) {
+      String type = header.split(";", 2)[0].trim().toLowerCase();
+      if (type.equals("csv")) { // some billing systems send this for text/csv
+        type = "text/csv";
+      }
+      ContentType result = new ContentType(MIME_TYPE.matcher(type).matches() ? type : "application/octet-stream");
+      String charset = looseParameter(header, "charset");
+      if (charset != null) {
+        result.setParameter("charset", charset);
+      }
+      return result;
+    }
+  }
+
+  private static String disposition(Part part) throws MessagingException {
+    try {
+      return part.getDisposition();
+    }
+    catch (javax.mail.internet.ParseException e) {
+      return part.getHeader("Content-Disposition")[0].split(";", 2)[0].trim();
+    }
+  }
+
+  private static String fileName(Part part) throws MessagingException {
+    String name = null;
+    try {
+      name = part.getFileName(); // null, not an exception, when only the Content-Type is malformed
+    }
+    catch (javax.mail.internet.ParseException e) {
+      String[] disposition = part.getHeader("Content-Disposition");
+      if (disposition != null) {
+        name = looseParameter(disposition[0], "filename");
+      }
+    }
+    return name != null ? name : looseParameter(part.getContentType(), "name");
+  }
+
+  /** @return the parameter's value up to the next quote or semicolon, or null if there is none */
+  private static String looseParameter(String header, String name) {
+    Matcher m = Pattern.compile(";\\s*" + name + "\\s*=\\s*(?:\"([^\"]*)|([^\";]*))", Pattern.CASE_INSENSITIVE)
+        .matcher(MimeUtility.unfold(header));
+    if (!m.find()) {
+      return null;
+    }
+    String value = (m.group(1) != null ? m.group(1) : m.group(2)).trim();
+    return value.isEmpty() ? null : value;
   }
 
   /** Bounce and read-receipt bodies: plain text by format (RFC 3464, RFC 8098), which Tika indexed. */
